@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Дед Мороз: Новогодний забег</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0b1026;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      overflow: hidden;
+      touch-action: manipulation;
+    }
+    canvas {
+      display: block;
+      background: linear-gradient(180deg, #0b1026 0%, #1a2a5e 60%, #2e4a8a 100%);
+      border-radius: 12px;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.6);
+      max-width: 100vw;
+      max-height: 100vh;
+    }
+    #ui {
+      position: absolute;
+      top: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: #fff;
+      font-size: 22px;
+      font-weight: bold;
+      text-shadow: 0 2px 8px rgba(0,0,0,0.8);
+      pointer-events: none;
+      z-index: 10;
+      white-space: nowrap;
+    }
+    #gameover {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(10, 15, 40, 0.92);
+      color: #fff;
+      padding: 28px 36px;
+      border-radius: 16px;
+      text-align: center;
+      display: none;
+      z-index: 20;
+      backdrop-filter: blur(8px);
+      border: 2px solid #e94560;
+      width: 85%;
+      max-width: 320px;
+    }
+    #gameover h1 { font-size: 24px; margin-bottom: 10px; color: #e94560; }
+    #gameover p { font-size: 16px; margin-bottom: 15px; }
+    #gameover button {
+      background: #e94560;
+      color: #fff;
+      border: none;
+      padding: 10px 20px;
+      font-size: 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: bold;
+      transition: transform 0.1s;
+      width: 100%;
+      margin-bottom: 10px;
+    }
+    #gameover button:active { transform: scale(0.95); }
+    #shareBtn { background: #2a9d8f; display: none; }
+  </style>
+</head>
+<body>
+  <div id="ui">Счёт: <span id="score">0</span></div>
+  <canvas id="game" width="400" height="600"></canvas>
+  <div id="gameover">
+    <h1>Забег окончен!</h1>
+    <p>Дед Мороз прошёл: <span id="finalScore">0</span><br><small>Рекорд: <span id="bestScore">0</span></small></p>
+    <button id="restart">Ещё разок</button>
+    <button id="shareBtn">Поделиться рекордом</button>
+  </div>
+
+  <!-- 1. ПОДКЛЮЧЕНИЕ VK BRIDGE -->
+  <script src="https://unpkg.com/@vkontakte/vk-bridge/dist/browser.min.js"></script>
+
+<script>
+// 2. ИНИЦИАЛИЗАЦИЯ VK BRIDGE
+if (typeof vkBridge !== 'undefined') {
+  vkBridge.send('VKWebAppInit');
+}
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const GROUND_Y = H - 80;
+
+let state, player, obstacles, score, speed, frame, gameOver;
+let bestScore = 0;
+
+const OBSTACLE_TYPES = ['tree', 'snowman', 'fox', 'hare', 'gift', 'sack', 'ornament', 'star', 'gnome', 'zhdun'];
+
+// 3. ПОЛУЧЕНИЕ РЕКОРДА ИЗ VK STORAGE
+async function loadBestScore() {
+  if (typeof vkBridge !== 'undefined') {
+    try {
+      const data = await vkBridge.send('VKWebAppStorageGet', { keys: ['bestScore'] });
+      if (data.keys && data.keys[0] && data.keys[0].value) {
+        bestScore = parseInt(data.keys[0].value) || 0;
+      }
+    } catch (e) { console.log('Ошибка получения рекорда:', e); }
+  }
+  document.getElementById('bestScore').textContent = bestScore;
+}
+
+function reset() {
+  state = 'playing';
+  gameOver = false;
+  score = 0;
+  speed = 4;
+  frame = 0;
+  obstacles = [];
+  player = {
+    x: 80, y: GROUND_Y - 52, w: 40, h: 52,
+    vy: 0, jumpForce: -11.5, gravity: 0.6, onGround: true
+  };
+  document.getElementById('gameover').style.display = 'none';
+  document.getElementById('score').textContent = '0';
+}
+
+function jump() {
+  if (gameOver) return;
+  if (player.onGround) {
+    player.vy = player.jumpForce;
+    player.onGround = false;
+  }
+}
+
+function spawnObstacle() {
+  const type = OBSTACLE_TYPES[Math.floor(Math.random() * OBSTACLE_TYPES.length)];
+  const baseHeight = 34 + Math.random() * 40;
+  const w = 26 + Math.random() * 18;
+  obstacles.push({
+    type,
+    x: W,
+    y: GROUND_Y - baseHeight,
+    w,
+    h: baseHeight,
+    passed: false,
+    phase: Math.random() * Math.PI * 2
+  });
+}
+
+function update() {
+  if (gameOver) return;
+  frame++;
+
+  player.vy += player.gravity;
+  player.y += player.vy;
+  if (player.y >= GROUND_Y - player.h) {
+    player.y = GROUND_Y - player.h;
+    player.vy = 0;
+    player.onGround = true;
+  }
+
+  if (frame % Math.max(42, 95 - Math.floor(score / 8)) === 0) {
+    spawnObstacle();
+  }
+
+  obstacles.forEach(o => { o.x -= speed; });
+
+  obstacles = obstacles.filter(o => {
+    if (!o.passed && o.x + o.w < player.x) {
+      o.passed = true;
+      score += 1;
+      document.getElementById('score').textContent = score;
+      speed += 0.04;
+    }
+    return o.x + o.w > -60;
+  });
+
+  for (const o of obstacles) {
+    const pad = 4;
+    if (player.x + pad < o.x + o.w - pad && player.x + player.w - pad > o.x + pad &&
+        player.y + pad < o.y + o.h - pad && player.y + player.h - pad > o.y + pad) {
+      endGame();
+      return;
+    }
+  }
+}
+
+async function endGame() {
+  gameOver = true;
+  document.getElementById('finalScore').textContent = score;
+  document.getElementById('gameover').style.display = 'block';
+
+  // 4. СОХРАНЕНИЕ РЕКОРДА В VK STORAGE
+  if (score > bestScore) {
+    bestScore = score;
+    document.getElementById('bestScore').textContent = bestScore;
+    if (typeof vkBridge !== 'undefined') {
+      vkBridge.send('VKWebAppStorageSet', {
+        key: 'bestScore',
+        value: bestScore.toString()
+      }).catch(e => console.log('Ошибка сохранения:', e));
+    }
+  }
+
+  // Показываем кнопку шаринга, если есть VK
+  if (typeof vkBridge !== 'undefined') {
+    document.getElementById('shareBtn').style.display = 'block';
+  }
+}
+
+// 5. ШАРИНГ РЕКОРДА
+document.getElementById('shareBtn').addEventListener('click', () => {
+  if (typeof vkBridge !== 'undefined') {
+    vkBridge.send('VKWebAppShowWallPostBox', {
+      message: `Я набрал ${score} очков в «Дед Мороз: Новогодний забег»! А ты сможешь больше? 🎅🌲`,
+      attachments: 'https://vk.com/app0' // Замените 0 на ваш ID приложения
+    });
+  }
+});
+
+// ============ РИСОВАНИЕ ============
+function drawSanta(x, y, w, h) {
+  const cx = x + w / 2;
+  ctx.fillStyle = '#c1121f';
+  ctx.beginPath(); ctx.roundRect(x + 4, y + 16, w - 8, h - 16, 6); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.roundRect(x + 4, y + h - 10, w - 8, 10, 4); ctx.fill();
+  ctx.fillRect(cx - 3, y + 24, 6, h - 26);
+  ctx.fillStyle = '#f2c6a0';
+  ctx.beginPath(); ctx.arc(cx, y + 14, 12, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(cx, y + 20, 10, 0, Math.PI); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, y + 26, 6, 0, Math.PI); ctx.fill();
+  ctx.fillStyle = '#c1121f';
+  ctx.beginPath(); ctx.moveTo(cx - 13, y + 8); ctx.quadraticCurveTo(cx, y - 12, cx + 13, y + 8); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.ellipse(cx, y + 9, 14, 5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx + 10, y - 2, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1a1a2e';
+  ctx.beginPath(); ctx.arc(cx - 4, y + 13, 1.6, 0, Math.PI * 2); ctx.arc(cx + 4, y + 13, 1.6, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#8b5a2b'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(x + w - 4, y + 18); ctx.lineTo(x + w - 4, y + h); ctx.stroke();
+  ctx.fillStyle = '#ffd700';
+  ctx.beginPath(); ctx.arc(x + w - 4, y + 16, 4, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawTree(x, y, w, h) {
+  ctx.fillStyle = '#6b3e1e'; ctx.fillRect(x + w / 2 - 3, y + h - 12, 6, 12);
+  ctx.fillStyle = '#1b7a3d';
+  for (let i = 0; i < 3; i++) {
+    const ly = y + (h - 12) * (i / 3);
+    const lw = w * (0.5 + i * 0.25);
+    ctx.beginPath(); ctx.moveTo(x + w / 2, ly); ctx.lineTo(x + w / 2 - lw / 2, ly + (h - 12) / 3 + 4); ctx.lineTo(x + w / 2 + lw / 2, ly + (h - 12) / 3 + 4); ctx.closePath(); ctx.fill();
+  }
+  ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(x + w / 2, y + 2, 4, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawSnowman(x, y, w, h) {
+  const cx = x + w / 2;
+  ctx.fillStyle = '#eaf4ff';
+  ctx.beginPath(); ctx.arc(cx, y + h - 14, 14, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, y + h - 34, 11, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, y + h - 50, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1a1a2e';
+  ctx.beginPath(); ctx.arc(cx - 3, y + h - 52, 1.4, 0, Math.PI * 2); ctx.arc(cx + 3, y + h - 52, 1.4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ff8c00'; ctx.beginPath(); ctx.moveTo(cx, y + h - 49); ctx.lineTo(cx + 8, y + h - 47); ctx.lineTo(cx, y + h - 46); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#1a1a2e'; ctx.beginPath(); ctx.arc(cx, y + h - 36, 1.4, 0, Math.PI * 2); ctx.arc(cx, y + h - 30, 1.4, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawFox(x, y, w, h) {
+  const cx = x + w / 2;
+  ctx.fillStyle = '#e07a1f';
+  ctx.beginPath(); ctx.ellipse(cx, y + h - 16, w / 2 - 2, 14, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx - w / 4, y + h - 28, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(cx - w / 4 - 7, y + h - 34); ctx.lineTo(cx - w / 4 - 3, y + h - 44); ctx.lineTo(cx - w / 4 + 2, y + h - 35); ctx.closePath();
+  ctx.moveTo(cx - w / 4 + 2, y + h - 35); ctx.lineTo(cx - w / 4 + 7, y + h - 44); ctx.lineTo(cx - w / 4 + 10, y + h - 33); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(cx + w / 2 - 4, y + h - 14); ctx.quadraticCurveTo(cx + w / 2 + 12, y + h - 30, cx + w / 2 + 4, y + h - 2); ctx.quadraticCurveTo(cx + w / 2, y + h - 6, cx + w / 2 - 4, y + h - 14); ctx.fill();
+  ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(cx + w / 2 + 4, y + h - 2, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1a1a2e'; ctx.beginPath(); ctx.arc(cx - w / 4 - 3, y + h - 29, 1.4, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawHare(x, y, w, h) {
+  const cx = x + w / 2;
+  ctx.fillStyle = '#d9d9d9';
+  ctx.beginPath(); ctx.ellipse(cx, y + h - 14, 13, 14, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, y + h - 30, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(cx - 4, y + h - 46, 3, 10, -0.2, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(cx + 4, y + h - 46, 3, 10, 0.2, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f4a6b8'; ctx.beginPath(); ctx.ellipse(cx - 4, y + h - 46, 1.4, 6, -0.2, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.ellipse(cx + 4, y + h - 46, 1.4, 6, 0.2, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1a1a2e'; ctx.beginPath(); ctx.arc(cx - 3, y + h - 31, 1.3, 0, Math.PI * 2); ctx.arc(cx + 3, y + h - 31, 1.3, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(cx + 13, y + h - 10, 4, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawGift(x, y, w, h) {
+  ctx.fillStyle = '#2a9d8f'; ctx.fillRect(x + 2, y + h - 26, w - 4, 26);
+  ctx.fillStyle = '#21867a'; ctx.fillRect(x, y + h - 32, w, 8);
+  ctx.fillStyle = '#e94560'; ctx.fillRect(x + w / 2 - 4, y + h - 32, 8, 32);
+  ctx.fillRect(x, y + h - 20, w, 4);
+  ctx.beginPath(); ctx.arc(x + w / 2 - 6, y + h - 36, 6, 0, Math.PI * 2); ctx.arc(x + w / 2 + 6, y + h - 36, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffd700'; ctx.beginPath(); ctx.arc(x + w / 2, y + h - 36, 3, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawSack(x, y, w, h) {
+  const cx = x + w / 2;
+  ctx.fillStyle = '#8b5a2b'; ctx.beginPath(); ctx.moveTo(cx - w / 2 + 2, y + h); ctx.quadraticCurveTo(cx - w / 2 - 2, y + h - 30, cx - 8, y + 6); ctx.lineTo(cx + 8, y + 6); ctx.quadraticCurveTo(cx + w / 2 + 2, y + h - 30, cx + w / 2 - 2, y + h); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#c1121f'; ctx.fillRect(cx - 10, y + 4, 20, 5);
+  ctx.fillStyle = '#2a9d8f'; ctx.fillRect(cx - 10, y - 4, 8, 8);
+  ctx.fillStyle = '#e94560'; ctx.fillRect(cx + 2, y - 2, 8, 8);
+  ctx.fillStyle = '#ffd700'; ctx.beginPath(); ctx.arc(cx - 2, y - 6, 3, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawOrnament(x, y, w, h) {
+  const cx = x + w / 2;
+  ctx.strokeStyle = '#c0c0c0'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(cx, y); ctx.lineTo(cx, y + 8); ctx.stroke();
+  ctx.fillStyle = '#c0c0c0'; ctx.fillRect(cx - 4, y + 6, 8, 5);
+  const grd = ctx.createRadialGradient(cx - 4, y + h / 2 - 6, 2, cx, y + h / 2, w / 2);
+  grd.addColorStop(0, '#ff8fa3'); grd.addColorStop(1, '#c1121f');
+  ctx.fillStyle = grd; ctx.beginPath(); ctx.arc(cx, y + h / 2 + 4, Math.min(w, h) / 2 - 2, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.beginPath(); ctx.arc(cx - 4, y + h / 2 - 2, 3, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawStar(x, y, w, h) {
+  const cx = x + w / 2, cy = y + h / 2, R = Math.min(w, h) / 2;
+  ctx.fillStyle = '#ffd700'; ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? R : R * 0.45;
+    const a = (Math.PI / 5) * i - Math.PI / 2;
+    const px = cx + Math.cos(a) * r, py = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.beginPath(); ctx.arc(cx - 2, cy - 2, 2.5, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawGnome(x, y, w, h) {
+  const cx = x + w / 2;
+  ctx.fillStyle = '#2a6fdb'; ctx.beginPath(); ctx.roundRect(cx - 10, y + h - 24, 20, 24, 6); ctx.fill();
+  ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.moveTo(cx - 10, y + h - 24); ctx.quadraticCurveTo(cx, y + h - 6, cx + 10, y + h - 24); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#f2c6a0'; ctx.beginPath(); ctx.arc(cx, y + h - 30, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#c1121f'; ctx.beginPath(); ctx.moveTo(cx - 9, y + h - 32); ctx.lineTo(cx, y + h - 52); ctx.lineTo(cx + 9, y + h - 32); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#1a1a2e'; ctx.beginPath(); ctx.arc(cx - 3, y + h - 31, 1.2, 0, Math.PI * 2); ctx.arc(cx + 3, y + h - 31, 1.2, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f2c6a0'; ctx.beginPath(); ctx.arc(cx, y + h - 28, 2.5, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawZhdun(x, y, w, h, phase) {
+  const cx = x + w / 2, cy = y + h / 2;
+  ctx.fillStyle = '#b8b8c8'; ctx.beginPath(); ctx.ellipse(cx, cy + 4, w / 2 - 2, h / 2 - 2, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#b8b8c8'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(cx - 6, y + 6); ctx.lineTo(cx - 10, y - 2); ctx.moveTo(cx + 6, y + 6); ctx.lineTo(cx + 10, y - 2); ctx.stroke();
+  ctx.fillStyle = '#b8b8c8'; ctx.beginPath(); ctx.arc(cx - 10, y - 2, 2.5, 0, Math.PI * 2); ctx.arc(cx + 10, y - 2, 2.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(cx - 5, cy - 2, 4, 0, Math.PI * 2); ctx.arc(cx + 5, cy - 2, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1a1a2e'; ctx.beginPath(); ctx.arc(cx - 5 + Math.sin(phase) * 1.2, cy - 1, 2, 0, Math.PI * 2); ctx.arc(cx + 5 + Math.sin(phase) * 1.2, cy - 1, 2, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#1a1a2e'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(cx, cy + 6, 3, 0.2, Math.PI - 0.2); ctx.stroke();
+}
+
+function drawObstacle(o) {
+  switch (o.type) {
+    case 'tree': drawTree(o.x, o.y, o.w, o.h); break;
+    case 'snowman': drawSnowman(o.x, o.y, o.w, o.h); break;
+    case 'fox': drawFox(o.x, o.y, o.w, o.h); break;
+    case 'hare': drawHare(o.x, o.y, o.w, o.h); break;
+    case 'gift': drawGift(o.x, o.y, o.w, o.h); break;
+    case 'sack': drawSack(o.x, o.y, o.w, o.h); break;
+    case 'ornament': drawOrnament(o.x, o.y, o.w, o.h); break;
+    case 'star': drawStar(o.x, o.y, o.w, o.h); break;
+    case 'gnome': drawGnome(o.x, o.y, o.w, o.h); break;
+    case 'zhdun': drawZhdun(o.x, o.y, o.w, o.h, o.phase + frame * 0.05); break;
+  }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  for (let i = 0; i < 40; i++) {
+    const sx = (i * 137 + frame * 0.5) % W, sy = (i * 71 + frame * 0.8) % H;
+    ctx.beginPath(); ctx.arc(sx, sy, 1.5, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.fillStyle = '#eaf4ff'; ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y);
+  ctx.strokeStyle = '#a8c8e8'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, GROUND_Y); ctx.lineTo(W, GROUND_Y); ctx.stroke();
+
+  obstacles.forEach(drawObstacle);
+  drawSanta(player.x, player.y, player.w, player.h);
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); jump(); }
+});
+canvas.addEventListener('pointerdown', jump);
+document.getElementById('restart').addEventListener('click', reset);
+
+// Запуск
+loadBestScore();
+reset();
+loop();
+</script>
+</body>
+</html>
